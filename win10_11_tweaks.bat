@@ -63,6 +63,9 @@ reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize" /v W
 :: Параметры > Система > Многозадачность. OFF "Показывать макеты прикрепления при перетаскивании окна"
 reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v EnableSnapBar /t REG_DWORD /d 0 /f
 
+:: Параметры > Система > Дополнительно. ON "Завершить задачу"
+reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings" /v TaskbarEndTask /t REG_DWORD /d 1 /f
+
 :: Параметры > Система > Дисплей > Графика. ON "Оптимизация для игр в оконном режиме"
 reg add "HKCU\Software\Microsoft\DirectX\UserGpuPreferences" /v DirectXUserGlobalSettings /d "SwapEffectUpgradeEnable=1;" /f
 
