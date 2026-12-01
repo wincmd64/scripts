@@ -26,6 +26,8 @@ KEYS (while the Calendar window is active)
   F1                          toggle gray headers of past months
   F5                          re-read the data file
   F2                          edit the data file in Notepad (offers to create it if missing)
+  Ctrl+P                      print (through a temporary picture)
+  Ctrl+S                      save as a PNG picture
   Esc                         close
 */
 
@@ -38,7 +40,7 @@ cal_csvPath := RegExReplace(A_LineFile, "[^\\]+$") "birthdays.csv"
 cal_lang := "system"                ; "system" (Windows display language), "en", "ru" or "uk"
 cal_theme := "system"               ; "system" (follow the Windows app theme), "dark" or "light"
 cal_fontSize := 9                   ; Font size (pt) of the whole Calendar window
-cal_cols := 4                       ; Number of month columns: 4 -> 4x3 (default), 3 -> 3x4, 2 -> 2x6, ...
+cal_cols := 4                       ; Layout: 4 -> 4x3 (default) or 3 -> 3x4 (the "4x3" check mark in the View menu switches it)
 cal_weekNumbers := 0                ; Show ISO week numbers to the left of every month: 1 = yes, 0 = no
 cal_dimPast := 0                    ; Gray out the headers of past months: 1 = yes, 0 = no (F1 toggles it on the fly)
 
@@ -47,6 +49,8 @@ cal_dimPast := 0                    ; Gray out the headers of past months: 1 = y
 cal_refreshKey := "F5"
 cal_editKey := "F2"
 cal_pastKey := "F1"
+cal_printKey := "^p"
+cal_saveKey := "^s"
 
 ; Month header gradient: 1 = cold-to-warm colors, 0 = one neutral color
 cal_gradient := 1
@@ -79,6 +83,7 @@ cal_i18n["ru"] := Map(
     "title", "Календарь", "today", "Сегодня",
     "menuView", "Вид", "refresh", "Обновить", "darkTheme", "Тёмная тема", "weekNumbers", "Номера недель",
     "dimPast", "Серые прошедшие месяцы", "edit", "Редактировать файл",
+    "print", "Печать…", "savePic", "Сохранить как картинку…", "picFail", "Не удалось сохранить картинку.",
     "zodiac", "Знак зодиака", "turns", "Исполнится", "turnsNow", "Исполняется", "turned", "Исполнилось",
     "todayWord", "сегодня", "inWord", "через", "daysWord", "дн.",
     "dateFmt", "{1}, {2} {3} {4} г.",
@@ -96,6 +101,7 @@ cal_i18n["uk"] := Map(
     "title", "Календар", "today", "Сьогодні",
     "menuView", "Вигляд", "refresh", "Оновити", "darkTheme", "Темна тема", "weekNumbers", "Номери тижнів",
     "dimPast", "Сірі минулі місяці", "edit", "Редагувати файл",
+    "print", "Друк…", "savePic", "Зберегти як картинку…", "picFail", "Не вдалося зберегти картинку.",
     "zodiac", "Знак зодіаку", "turns", "Виповниться", "turnsNow", "Виповнюється", "turned", "Виповнилось",
     "todayWord", "сьогодні", "inWord", "через", "daysWord", "дн.",
     "dateFmt", "{1}, {2} {3} {4} р.",
@@ -113,6 +119,7 @@ cal_i18n["en"] := Map(
     "title", "Calendar", "today", "Today",
     "menuView", "View", "refresh", "Refresh", "darkTheme", "Dark theme", "weekNumbers", "Week numbers",
     "dimPast", "Gray past months", "edit", "Edit data file",
+    "print", "Print…", "savePic", "Save as picture…", "picFail", "Could not save the picture.",
     "zodiac", "Zodiac sign", "turns", "Turns", "turnsNow", "Turns today", "turned", "Turned",
     "todayWord", "today", "inWord", "in", "daysWord", "days",
     "dateFmt", "{1}, {3} {2}, {4}",
@@ -164,6 +171,8 @@ cal_dayNames := []          ; 7 weekday names, Monday first
 cal_people := []            ; birthdays as read from the file: Map(name, y, m, d)
 cal_hot := []               ; hover areas of the birthday days in the current window: Map(x, y, w, h, tip)
 cal_tipIdx := 0             ; index in cal_hot of the shown tooltip (0 = none)
+cal_barBtns := []           ; the "View" and "Today" buttons (hidden while the window is captured for printing)
+cal_lastDir := ""           ; folder chosen last time in "Save as picture" (kept for the session)
 
 ; Run directly -> just open the window. #Included -> add the tray menu item (on top)
 if (A_LineFile = A_ScriptFullPath) {
@@ -195,7 +204,7 @@ cal_Show(*) {
 ; Builds the window for the given year. If a window is already open, the new one
 ; appears at the same place and the old one is destroyed (this is how the year changes).
 cal_Build(year) {
-    global cal_gui, cal_year, cal_dark, cal_hot, cal_tipIdx
+    global cal_gui, cal_year, cal_dark, cal_hot, cal_tipIdx, cal_barBtns
 
     year := Min(Max(year, 1601), 9998)          ; range supported by FormatTime
     cal_dark := cal_IsDark()
@@ -219,7 +228,7 @@ cal_Build(year) {
     ; All sizes are in real pixels (-DPIScale), scaled here once
     fs := cal_fontSize
     sc := A_ScreenDPI / 96
-    cols := (IsInteger(cal_cols) && cal_cols >= 1 && cal_cols <= 12) ? cal_cols : 4
+    cols := (cal_cols = 3) ? 3 : 4                ; only two layouts: 4x3 and 3x4
     rows := Ceil(12 / cols)
     cw := Round(fs * 2.9 * sc)                  ; day cell width
     ch := Round(fs * 2.3 * sc)                  ; day cell height (also the birthday circle diameter)
@@ -353,6 +362,7 @@ cal_Build(year) {
         }
     }
 
+    cal_barBtns := [btnView, btnToday]
     if cal_dark
         cal_ApplyDarkMode(g, [btnView, btnToday])
     else
@@ -369,6 +379,7 @@ cal_Build(year) {
     if IsObject(cal_winPos)
         opts := "x" cal_winPos["x"] " y" cal_winPos["y"] " " opts
     g.Show(opts)
+    cal_FitOnScreen(g)                          ; the 3x4 layout is taller: do not let it hang off the screen
     cal_gui := g
     cal_year := year
     if IsObject(old)
@@ -467,6 +478,7 @@ cal_ShowMenu(ctrl, *) {
     lblDark := cal_T("darkTheme")
     lblWeeks := cal_T("weekNumbers")
     lblPast := cal_MenuLabel("dimPast", cal_pastKey)
+    lblCols := "4x3"                    ; checked = 4 columns x 3 rows, unchecked = 3 columns x 4 rows
 
     mn := Menu()
     mn.Add(cal_MenuLabel("refresh", cal_refreshKey), cal_Refresh)
@@ -474,6 +486,19 @@ cal_ShowMenu(ctrl, *) {
     mn.Add(lblDark, cal_ToggleDark)
     mn.Add(lblWeeks, cal_ToggleWeeks)
     mn.Add(lblPast, cal_TogglePast)
+    mn.Add(lblCols, cal_ToggleCols)
+
+    ; The language list is always in English / native names, so it can be found in any language
+    names := Map("en", "English", "ru", "Русский", "uk", "Українська")
+    subLang := Menu()
+    for code, name in names
+        subLang.Add(name, cal_SetLang.Bind(code))
+    subLang.Check(names[cal_langCode])
+    mn.Add("Language", subLang)
+
+    mn.Add()
+    mn.Add(cal_MenuLabel("print", cal_printKey), cal_Print)
+    mn.Add(cal_MenuLabel("savePic", cal_saveKey), cal_SavePicture)
     mn.Add()
     mn.Add(cal_MenuLabel("edit", cal_editKey), cal_Edit)
 
@@ -483,6 +508,8 @@ cal_ShowMenu(ctrl, *) {
         mn.Check(lblWeeks)
     if cal_dimPast
         mn.Check(lblPast)
+    if (cal_cols != 3)
+        mn.Check(lblCols)
 
     CoordMode("Menu", "Client")
     ctrl.GetPos(&x, &y, , &h)
@@ -493,8 +520,20 @@ cal_ShowMenu(ctrl, *) {
 cal_MenuLabel(key, hotkeyName) {
     txt := cal_T(key)
     if (Trim(hotkeyName) != "")
-        txt .= "`t" Trim(hotkeyName)
+        txt .= "`t" cal_KeyName(hotkeyName)
     return txt
+}
+
+; Readable name of an AutoHotkey key: "^p" -> "Ctrl+P", "F5" -> "F5"
+cal_KeyName(k) {
+    static mods := Map("^", "Ctrl+", "!", "Alt+", "+", "Shift+", "#", "Win+")
+    k := Trim(k)
+    out := ""
+    while (k != "" && mods.Has(SubStr(k, 1, 1))) {
+        out .= mods[SubStr(k, 1, 1)]
+        k := SubStr(k, 2)
+    }
+    return out (StrLen(k) = 1 ? StrUpper(k) : k)
 }
 
 ; Switches between the dark and the light theme (overrides "system" from now on)
@@ -502,6 +541,136 @@ cal_ToggleDark(*) {
     global cal_theme
     cal_theme := cal_dark ? "light" : "dark"
     cal_Build(cal_year)
+}
+
+; Switches the language (for this session, overrides cal_lang) and redraws
+cal_SetLang(code, *) {
+    global cal_lang
+    cal_lang := code
+    cal_LoadLocale()
+    cal_Build(cal_year)
+}
+
+; Switches between 4 columns x 3 rows and 3 columns x 4 rows
+cal_ToggleCols(*) {
+    global cal_cols
+    cal_cols := (cal_cols = 3) ? 4 : 3
+    cal_Build(cal_year)
+}
+
+; Prints the calendar: saves the window as a temporary picture and sends it to the standard
+; Windows "Print Pictures" dialog (paper, printer and fit-to-page are chosen there)
+cal_Print(*) {
+    if !IsObject(cal_gui)
+        return
+    cal_gui.Opt("+OwnDialogs")
+    Loop Files, A_Temp "\cal_print_*.png"
+        try FileDelete(A_LoopFilePath)          ; leftovers of earlier prints
+    path := A_Temp "\cal_print_" cal_year "_" A_TickCount ".png"
+    if !cal_SavePng(path) {
+        MsgBox(cal_T("picFail"), cal_T("title"), "Iconx")
+        return
+    }
+    try {
+        Run('*print "' path '"')
+    } catch {
+        try Run('"' path '"')                   ; no print verb: open the picture, print from the viewer
+    }
+}
+
+; Asks for a file name and saves the calendar as a PNG picture
+cal_SavePicture(*) {
+    global cal_lastDir
+    if !IsObject(cal_gui)
+        return
+    cal_gui.Opt("+OwnDialogs")
+    dir := (cal_lastDir != "" && InStr(FileExist(cal_lastDir), "D")) ? cal_lastDir : A_Desktop
+    path := FileSelect("S16", dir "\Calendar " cal_year ".png", cal_T("savePic"), "PNG (*.png)")
+    if (path = "")
+        return
+    if !RegExMatch(path, "i)\.png$")
+        path .= ".png"
+    SplitPath(path, , &cal_lastDir)             ; next time start in the same folder
+    if !cal_SavePng(path)
+        MsgBox(cal_T("picFail"), cal_T("title"), "Iconx")
+}
+
+; Moves the window (if needed) so that it lies fully inside the work area of its monitor
+cal_FitOnScreen(g) {
+    if (WinGetMinMax("ahk_id " g.Hwnd) != 0)
+        return
+    g.GetPos(&x, &y, &w, &h)
+    MonitorGetWorkArea(MonitorGetPrimary(), &l, &t, &r, &b)
+    loop MonitorGetCount() {                    ; the monitor that holds the center of the window
+        MonitorGetWorkArea(A_Index, &ml, &mt, &mr, &mb)
+        if (x + w // 2 >= ml && x + w // 2 < mr && y + h // 2 >= mt && y + h // 2 < mb) {
+            l := ml, t := mt, r := mr, b := mb
+            break
+        }
+    }
+    nx := Max(Min(x, r - w), l)
+    ny := Max(Min(y, b - h), t)
+    if (nx != x || ny != y)
+        g.Move(nx, ny)
+}
+
+; Saves the client area of the Calendar window to a PNG file (GDI+); returns true on success.
+; It is a screen copy of exactly what is shown, so the window is first brought fully on screen and
+; to the front. The "View" and "Today" buttons are hidden for the moment of the copy
+cal_SavePng(path) {
+    global cal_tipIdx
+    hwnd := cal_gui.Hwnd
+    rc := Buffer(16, 0)
+    DllCall("user32\GetClientRect", "Ptr", hwnd, "Ptr", rc)
+    w := NumGet(rc, 8, "Int"), h := NumGet(rc, 12, "Int")
+    if (w < 1 || h < 1)
+        return false
+
+    SetTimer(cal_HoverTick, 0)                  ; no birthday tooltip over the window while copying
+    ToolTip()
+    cal_tipIdx := 0
+    cal_FitOnScreen(cal_gui)
+    WinActivate("ahk_id " hwnd)
+    WinSetAlwaysOnTop(1, "ahk_id " hwnd)        ; other windows cannot cover it while it is being copied
+    for b in cal_barBtns
+        b.Visible := false
+    DllCall("user32\UpdateWindow", "Ptr", hwnd)
+    Sleep(250)                                  ; let the menu / dialog disappear and the window repaint
+
+    pt := Buffer(8, 0)                          ; client origin in screen coordinates
+    DllCall("user32\ClientToScreen", "Ptr", hwnd, "Ptr", pt)
+    hdcScr := DllCall("user32\GetDC", "Ptr", 0, "Ptr")
+    hdc := DllCall("gdi32\CreateCompatibleDC", "Ptr", hdcScr, "Ptr")
+    hbm := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", hdcScr, "Int", w, "Int", h, "Ptr")
+    hOld := DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", hbm, "Ptr")
+    ; SRCCOPY | CAPTUREBLT (0x40CC0020)
+    DllCall("gdi32\BitBlt", "Ptr", hdc, "Int", 0, "Int", 0, "Int", w, "Int", h
+        , "Ptr", hdcScr, "Int", NumGet(pt, 0, "Int"), "Int", NumGet(pt, 4, "Int"), "UInt", 0x40CC0020)
+    DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", hOld)
+    DllCall("gdi32\DeleteDC", "Ptr", hdc)
+    DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", hdcScr)
+
+    WinSetAlwaysOnTop(0, "ahk_id " hwnd)
+    for b in cal_barBtns
+        b.Visible := true
+    SetTimer(cal_HoverTick, 100)
+
+    ok := false
+    token := 0, pBmp := 0
+    DllCall("LoadLibrary", "Str", "gdiplus")
+    si := Buffer(A_PtrSize = 8 ? 24 : 16, 0)
+    NumPut("UInt", 1, si)                       ; GdiplusVersion = 1
+    if (DllCall("gdiplus\GdiplusStartup", "Ptr*", &token, "Ptr", si, "Ptr", 0) = 0) {
+        if (DllCall("gdiplus\GdipCreateBitmapFromHBITMAP", "Ptr", hbm, "Ptr", 0, "Ptr*", &pBmp) = 0) {
+            clsid := Buffer(16, 0)              ; the PNG encoder
+            DllCall("ole32\CLSIDFromString", "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", clsid)
+            ok := (DllCall("gdiplus\GdipSaveImageToFile", "Ptr", pBmp, "WStr", path, "Ptr", clsid, "Ptr", 0) = 0)
+            DllCall("gdiplus\GdipDisposeImage", "Ptr", pBmp)
+        }
+        DllCall("gdiplus\GdiplusShutdown", "Ptr", token)
+    }
+    DllCall("gdi32\DeleteObject", "Ptr", hbm)
+    return ok && FileExist(path)
 }
 
 ; Shows / hides the ISO week numbers
@@ -532,6 +701,12 @@ cal_BindKeys() {
     key := Trim(cal_pastKey)
     if (key != "")
         try Hotkey(key, cal_TogglePast, "On")
+    key := Trim(cal_printKey)
+    if (key != "")
+        try Hotkey(key, cal_Print, "On")
+    key := Trim(cal_saveKey)
+    if (key != "")
+        try Hotkey(key, cal_SavePicture, "On")
     HotIf(cal_MouseInWindow)            ; the wheel works only with the mouse over the window
     try Hotkey("WheelUp", cal_Prev, "On")
     try Hotkey("WheelDown", cal_Next, "On")
