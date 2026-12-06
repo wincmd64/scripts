@@ -11,7 +11,7 @@
 WeatherCity  := ""        ; "" = detect by IP, or a place name ("Kyiv", "London"...)
 WeatherLang  := ""        ; language of descriptions and labels: "" = the Windows language (ru, uk or en; any other falls back to en)
 WeatherTheme := "system"  ; "system", "dark", or "light"
-WeatherAutoClose := 0     ; close the window when it loses focus
+WeatherAutoClose := 1     ; close the window when it loses focus
 WeatherCacheMin := 10     ; reuse downloaded data for this many minutes before asking wttr.in again
 WeatherRefreshKey := "F5" ; key that refreshes the data while the window is active
 ; -------------------------------------------
@@ -276,7 +276,7 @@ WxIcon(code, desc := "") {
 ; "wd" = weekday names, Sunday first
 WxLabels(lang) {
     static t := Map(
-        "ru", Map("feels", "ощущается", "hum", "Влажность", "wind", "Ветер", "ms", "м/с", "rain", "Осадки", "mm", "мм"
+        "ru", Map("feels", "ощущается", "hum", "Влажность", "cloud", "Облачность", "noRain", "Без осадков", "wind", "Ветер", "ms", "м/с", "rain", "Осадки", "mm", "мм"
             , "morning", "Утро", "day", "День", "evening", "Вечер", "night", "Ночь"
             , "tipFeels", "Ощущается как", "tipWind", "Ветер", "tipGust", "порывы до"
             , "tipChance", "Вероятность осадков", "tipAmount", "Количество осадков"
@@ -286,7 +286,7 @@ WxLabels(lang) {
             , "tipPress", "Давление", "tipUV", "УФ-индекс", "tipVis", "Видимость", "hpa", "гПа", "mmhg", "мм рт. ст.", "km", "км"
             , "moon", "Луна", "moonNames", "Новолуние|Растущий серп|Первая четверть|Растущая луна|Полнолуние|Убывающая луна|Последняя четверть|Убывающий серп"
             , "wd", "Вс|Пн|Вт|Ср|Чт|Пт|Сб"),
-        "uk", Map("feels", "відчувається", "hum", "Вологість", "wind", "Вітер", "ms", "м/с", "rain", "Опади", "mm", "мм"
+        "uk", Map("feels", "відчувається", "hum", "Вологість", "cloud", "Хмарність", "noRain", "Без опадів", "wind", "Вітер", "ms", "м/с", "rain", "Опади", "mm", "мм"
             , "morning", "Ранок", "day", "День", "evening", "Вечір", "night", "Ніч"
             , "tipFeels", "Відчувається як", "tipWind", "Вітер", "tipGust", "пориви до"
             , "tipChance", "Імовірність опадів", "tipAmount", "Кількість опадів"
@@ -296,7 +296,7 @@ WxLabels(lang) {
             , "tipPress", "Тиск", "tipUV", "УФ-індекс", "tipVis", "Видимість", "hpa", "гПа", "mmhg", "мм рт. ст.", "km", "км"
             , "moon", "Місяць", "moonNames", "Новий місяць|Зростаючий серп|Перша чверть|Зростаючий місяць|Повня|Спадаючий місяць|Остання чверть|Спадаючий серп"
             , "wd", "Нд|Пн|Вт|Ср|Чт|Пт|Сб"),
-        "en", Map("feels", "feels like", "hum", "Humidity", "wind", "Wind", "ms", "m/s", "rain", "Precipitation", "mm", "mm"
+        "en", Map("feels", "feels like", "hum", "Humidity", "cloud", "Cloud cover", "noRain", "No precipitation", "wind", "Wind", "ms", "m/s", "rain", "Precipitation", "mm", "mm"
             , "morning", "Morning", "day", "Day", "evening", "Evening", "night", "Night"
             , "tipFeels", "Feels like", "tipWind", "Wind", "tipGust", "gusts up to"
             , "tipChance", "Chance of precipitation", "tipAmount", "Precipitation amount"
@@ -531,7 +531,7 @@ WxAddDay(g, p, x0, y0, d, t, lang, loc, colW) {
 
         ; precipitation: mm, with the chance in the tooltip
         WxFont(g, "s9 w400 c" p.dim)
-        rain := g.AddText("x" x " y" (y + 98) " w" colW " h18 Center 0x100", h["precipMM"])
+        rain := g.AddText("x" x " y" (y + 98) " w" colW " h18 Center 0x100", (h["precipMM"] + 0 > 0) ? h["precipMM"] : "")   ; zero = empty cell
         WxTip.Add(rain, t["tipChance"] ": " chance "%`n" t["tipAmount"] ": " h["precipMM"] " " t["mm"])
     }
 }
@@ -642,24 +642,30 @@ WxBuild(data, pos := "") {
     g.OnEvent("Escape", (*) => WxClose())
 
     ; --- current conditions ---
-    nowIcon := WxAddIcon(g, "xm y14 w70 h64 0x200 0x100", cc["weatherCode"], 36, cc["weatherDesc"][1]["value"])
+    tx := 160                                           ; left edge of the text column next to the big icon
+    nowIcon := WxAddIcon(g, "xm y16 w130 h110 0x200 0x100", cc["weatherCode"], 72, cc["weatherDesc"][1]["value"])
     WxTip.Add(nowIcon, WxExtraTip(cc, t, WxAstro(j["weather"][1])))
-    WxFont(g, "s24 c" p.text)
-    g.AddText("x96 y10 w220", WxTemp(cc["temp_C"]))
+    ; big temperature; description and "feels like" next to it, in two lines
+    WxFont(g, "s36 c" p.text)
+    tempCtl := g.AddText("x" tx " y8 h66 +0x200", WxTemp(cc["temp_C"]))   ; no width = fits the text
+    tempCtl.GetPos(&tpx, , &tpw)
+    dx := WxUnscale(tpx + tpw) + 8                      ; left edge of the two lines, right next to the number
     WxFont(g, "s10 c" p.dim)
-    g.AddText("x96 y+0 w" (W - 190), WxDesc(cc, lang) ", " t["feels"] " " WxTemp(cc["FeelsLikeC"]))
+    g.AddText("x" dx " y20 w" (mx + W - dx - 130) " h20 +0x200", WxDesc(cc, lang))
+    g.AddText("x" dx " y40 w" (mx + W - dx - 130) " h20 +0x200", t["feels"] " " WxTemp(cc["FeelsLikeC"]))
 
-    ; humidity / wind / precipitation in one row; separate controls, so that the wind
+    ; humidity / wind / precipitation / cloud cover in one row; separate controls, so that the wind
     ; can have its own text color
     windMs  := WxMs(cc["windspeedKmph"])
     windFg  := WxWindColor(windMs, p)
     windTxt := t["wind"] " " WxWindArrow(cc["winddirDegree"]) " " windMs " " t["ms"]
     WxFont(g, "s10 c" p.text)
-    g.AddText("xm y+18", t["hum"] " " cc["humidity"] "%")
+    g.AddText("x" tx " y84", t["hum"] " " cc["humidity"] "%")
     WxFont(g, "s10 c" windFg)
-    g.AddText("x+24 yp", windTxt)
+    g.AddText("x+18 yp", windTxt)
     WxFont(g, "s10 c" p.text)
-    g.AddText("x+24 yp", t["rain"] " " cc["precipMM"] " " t["mm"])
+    g.AddText("x+18 yp", (cc["precipMM"] + 0 > 0) ? t["rain"] " " cc["precipMM"] " " t["mm"] : t["noRain"])
+    g.AddText("x+18 yp", t["cloud"] " " cc["cloudcover"] "%")
     sep := g.AddText("xm y+12 w" W " h1 Background" p.line)   ; separator line
     sep.GetPos(, &sy)                                   ; real pixels -> option units
     yDays := WxUnscale(sy) + 10
