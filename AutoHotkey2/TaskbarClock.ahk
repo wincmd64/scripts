@@ -17,9 +17,9 @@ tcDefs := [
     {name: "LineWidth",        type: "float", def: 1.6,      min: 0.5,  max: 8,   note: "line thickness in px at 100% scale"},
     {name: "Margin",           type: "int",   def: 0,        min: 0,    max: 200, note: "gap between the clock and the taskbar edges, px at 100% scale (0 = touch the edges)"},
     {name: "MonitorNum",       type: "int",   def: 0,        min: 0,    max: 16,  note: "0 = main taskbar, N = taskbar on monitor N"},
-    {name: "CenterOnStart",    type: "bool",  def: 0,        note: "1 = put the clock in the middle of the Start button, 0 = middle of the taskbar"},
-    {name: "OffsetX",          type: "int",   def: 0,        min: -500, max: 500, note: "shift from that center point, px at 100% scale"},
-    {name: "OffsetY",          type: "int",   def: 0,        min: -500, max: 500, note: "shift from that center point, px at 100% scale"},
+    {name: "CenterOn",         type: "choice", def: "center", list: ["left", "center", "right", "start"], note: "where the clock sits: left / right = the ends of the taskbar (top / bottom for a vertical one), center = the taskbar middle, start = the Start button (it moves on Win11 when the icons are centered)"},
+    {name: "OffsetX",          type: "int",   def: 0,        min: -5000, max: 5000, note: "shift from that anchor point, px at 100% scale"},
+    {name: "OffsetY",          type: "int",   def: 0,        min: -5000, max: 5000, note: "shift from that anchor point, px at 100% scale"},
     {name: "HideInFullscreen", type: "bool",  def: 1,        note: "1 = hide while a fullscreen app / game is running or the screen is locked"},
     {name: "Debug",            type: "bool",  def: 0,        note: "1 = write a .log named like this file next to it (for troubleshooting)"},
     {name: "HourlyChime",      type: "bool",  def: 0,        note: "1 = play a sound at the start of every hour"},
@@ -109,11 +109,19 @@ Tick() {
         Clk.key := ""
     }
 
-    ; Center point: the taskbar middle, or the Start button if requested and found
+    ; Anchor point: the taskbar middle by default; the Start button or an end of the bar if requested
     cx := tx + tw // 2, cy := ty + th // 2
-    if CenterOnStart && GetStartCenter(tb, &sx, &sy)
-        && sx >= tx && sx < tx + tw && sy >= ty && sy < ty + th
-        cx := sx, cy := sy
+    if CenterOn = "start" {
+        if GetStartCenter(tb, &sx, &sy)
+            && sx >= tx && sx < tx + tw && sy >= ty && sy < ty + th
+            cx := sx, cy := sy
+    } else if CenterOn = "left" || CenterOn = "right" {
+        gap := Round(Margin * dpi / 96)
+        if tw >= th                     ; horizontal bar: left / right end
+            cx := (CenterOn = "left") ? tx + gap + size // 2 : tx + tw - gap - size + size // 2
+        else                            ; vertical bar: top / bottom end
+            cy := (CenterOn = "left") ? ty + gap + size // 2 : ty + th - gap - size + size // 2
+    }
     x := cx - size // 2 + Round(OffsetX * dpi / 96)
     y := cy - size // 2 + Round(OffsetY * dpi / 96)
 
@@ -496,6 +504,13 @@ TcParse(d, raw) {
     raw := Trim(raw)
     if raw = ""
         return d.def
+    if d.type = "choice" {              ; one of the words in d.list, case does not matter
+        raw := StrLower(raw)
+        for w in d.list
+            if w = raw
+                return w
+        return d.def
+    }
     try {
         switch d.type {
             case "color":
@@ -547,17 +562,30 @@ TcLoadSettings() {
     TcDef("MonitorNum").max := Max(1, MonitorGetCount())    ; no point in a monitor number that does not exist
     for d in tcDefs
         tcCfg[d.name] := TcParse(d, IniRead(tcIni, "Clock", d.name, "<missing>"))
+    ; An older ini has CenterOnStart=1 instead of CenterOn
+    if IniRead(tcIni, "Clock", "CenterOn", "<missing>") = "<missing>"
+        && IniRead(tcIni, "Clock", "CenterOnStart", "0") = "1"
+        tcCfg["CenterOn"] := "start"
 }
 
 TcSaveIni() {
     for d in tcDefs
         try IniWrite(TcFormat(d, tcCfg[d.name]), tcIni, "Clock", d.name)
+    try IniDelete(tcIni, "Clock", "CenterOnStart")      ; the old key is replaced by CenterOn
+}
+
+; Position of the current value of a "choice" setting in its list (1-based)
+TcChoiceIndex(name) {
+    for i, w in TcDef(name).list
+        if w = tcCfg[name]
+            return i
+    return 1
 }
 
 ; The rest of the script reads plain global variables, so copy the values there
 TcSyncGlobals() {
     global Opacity, ShowSeconds, SecondsColor, ShowTicks, Color, LineWidth, Margin, MonitorNum
-        , CenterOnStart, OffsetX, OffsetY, HideInFullscreen, Debug, HourlyChime, ChimeFromHour, ChimeToHour
+        , CenterOn, OffsetX, OffsetY, HideInFullscreen, Debug, HourlyChime, ChimeFromHour, ChimeToHour
         , argb, argbSec
     Opacity          := tcCfg["Opacity"]
     ShowSeconds      := tcCfg["ShowSeconds"]
@@ -567,7 +595,7 @@ TcSyncGlobals() {
     LineWidth        := tcCfg["LineWidth"]
     Margin           := tcCfg["Margin"]
     MonitorNum       := tcCfg["MonitorNum"]
-    CenterOnStart    := tcCfg["CenterOnStart"]
+    CenterOn         := tcCfg["CenterOn"]
     OffsetX          := tcCfg["OffsetX"]
     OffsetY          := tcCfg["OffsetY"]
     HideInFullscreen := tcCfg["HideInFullscreen"]
@@ -657,6 +685,10 @@ TcShowSettings(*) {
         tcCfg[name] := v
         TcApply()
     }
+    OnChoice(name, c, *) {
+        tcCfg[name] := TcDef(name).list[c.Value]
+        TcApply()
+    }
     OnStr(name, c, *) {
         tcCfg[name] := c.Value
     }
@@ -726,7 +758,9 @@ TcShowSettings(*) {
                 continue
             }
             c := ctl[d.name]
-            if d.type = "color" {
+            if d.type = "choice"
+                c.Choose(TcChoiceIndex(d.name))
+            else if d.type = "color" {
                 c.Opt("Background" Format("{:06X}", tcCfg[d.name]))
                 c.Redraw()
             } else
@@ -748,10 +782,11 @@ TcShowSettings(*) {
         ctl[name].Value := tcCfg[name]
         ctl[name].OnEvent("Click", OnBool.Bind(name))
     }
-    NumRow(label, name, lo, hi) {
+    NumRow(label, name) {
+        d := TcDef(name)                ; the limits come from the settings table
         g.AddText("xm y+6 w170 h24 +0x200", label)
         ctl[name] := g.AddEdit("x+0 yp w64 r1", tcCfg[name])
-        g.AddUpDown("Range" lo "-" hi, tcCfg[name])
+        g.AddUpDown("Range" d.min "-" d.max, tcCfg[name])
         ctl[name].OnEvent("Change", OnNum.Bind(name))
         ctl[name].OnEvent("LoseFocus", Norm.Bind(name))
     }
@@ -781,11 +816,13 @@ TcShowSettings(*) {
     ctl["Opacity"].OnEvent("Change", OnSlider)
 
     g.AddText("xm y+16 w340", "Position").SetFont("bold")
-    NumRow("Margin, px", "Margin", 0, 200)
-    NumRow("Offset X, px", "OffsetX", -500, 500)
-    NumRow("Offset Y, px", "OffsetY", -500, 500)
-    NumRow("Taskbar monitor (0 = main)", "MonitorNum", 0, TcDef("MonitorNum").max)
-    Check("xm y+8 w320", "Center on the Start button", "CenterOnStart")
+    g.AddText("xm y+6 w170 h24 +0x200", "Center on")
+    ctl["CenterOn"] := g.AddDropDownList("x+0 yp w150 Choose" TcChoiceIndex("CenterOn"), ["Left", "Center", "Right", "Start button"])
+    ctl["CenterOn"].OnEvent("Change", OnChoice.Bind("CenterOn"))
+    NumRow("Margin, px", "Margin")
+    NumRow("Offset X, px", "OffsetX")
+    NumRow("Offset Y, px", "OffsetY")
+    NumRow("Taskbar monitor (0 = main)", "MonitorNum")
 
     g.AddText("xm y+16 w340", "Behavior").SetFont("bold")
     Check("xm y+8 w320", "Hide in fullscreen apps and on the lock screen", "HideInFullscreen")
