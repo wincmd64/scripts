@@ -1,6 +1,8 @@
-﻿/*
+/*
   Weather window powered by wttr.in
-    Middle-click on the script's tray icon - shows / hides the window
+    Run directly - shows the window, closing it exits the script
+    #Include *i Weather.ahk - adds a "Weather" item on top of the tray menu of the including script
+    WeatherRefreshKey (F5) - refreshes the data while the window is active
 */
 
 #Requires AutoHotkey v2.0
@@ -9,8 +11,7 @@
 WeatherCity  := ""        ; "" = detect by IP, or a place name ("Kyiv", "London"...)
 WeatherLang  := ""        ; language of descriptions and labels: "" = the Windows language (ru, uk or en; any other falls back to en)
 WeatherTheme := "system"  ; "system", "dark", or "light"
-WeatherEdgeCm := 1        ; distance from the screen edges (work area), in cm; calculated from the screen DPI
-WeatherAutoClose := 1     ; close the window when it loses focus
+WeatherAutoClose := 0     ; close the window when it loses focus
 WeatherCacheMin := 10     ; reuse downloaded data for this many minutes before asking wttr.in again
 WeatherRefreshKey := "F5" ; key that refreshes the data while the window is active
 ; -------------------------------------------
@@ -19,10 +20,8 @@ WeatherRefreshKey := "F5" ; key that refreshes the data while the window is acti
 class WxState {
     static gui := ""          ; the open window, or "" when closed
     static timer := ""        ; focus watcher callback
-    static shownTick := 0     ; when the window was shown
-    static closedTick := 0    ; when the window was last closed by the focus watcher
+    static wasActive := false ; the window has had the focus at least once
     static cache := ""        ; last downloaded data
-    static sel := 1           ; selected day (1 = today), kept until the script restarts
     static pos := ""          ; window position at the last close, kept until the script restarts
 }
 
@@ -251,7 +250,8 @@ WxDarkTitleBar(hwnd, on) {
 WxFont(g, opts, name := "Segoe UI") => g.SetFont("norm " opts, name)
 
 ; ---------- wttr.in weather code -> [glyph, color] ----------
-WxIcon(code) {
+; desc (English) is optional: it is used for codes that are not in the lists below
+WxIcon(code, desc := "") {
     c := " " code " "
     if InStr(" 113 ", c)
         return ["☀", "F5A000"]
@@ -267,6 +267,8 @@ WxIcon(code) {
         return ["❄", "4DA3E0"]                          ; snow
     if InStr(" 182 185 281 284 311 314 317 320 350 362 365 374 377 ", c)
         return [Chr(0x1F328), "4D8FCC"]                 ; sleet
+    if RegExMatch(desc, "i)haze|smoke|mist|fog|dust|sand")
+        return [Chr(0x1F32B), "9AA5B1"]                 ; haze / smoke / mist, unknown code
     return [Chr(0x1F327), "2F7FD0"]                     ; rain
 }
 
@@ -349,16 +351,30 @@ WxDescTable(lang) {
     return cache[lang]
 }
 
-; description in the requested language: wttr.in's own translation when it exists,
-; otherwise our table by weather code, otherwise the English text
+; a few English descriptions that wttr.in sends for codes missing from the table above
+WxDescByText(lang, en) {
+    static t := Map(
+        "ru", Map("smoky haze", "Дымка", "haze", "Мгла", "mist", "Дымка", "fog", "Туман", "smoke", "Дым", "dust", "Пыль"),
+        "uk", Map("smoky haze", "Серпанок", "haze", "Мла", "mist", "Серпанок", "fog", "Туман", "smoke", "Дим", "dust", "Пил")
+    )
+    key := StrLower(Trim(en))
+    return (t.Has(lang) && t[lang].Has(key)) ? t[lang][key] : ""
+}
+
+; description in the requested language: wttr.in's own translation when it is really translated,
+; otherwise our table by weather code, then by the English text, otherwise whatever wttr.in sent
 WxDesc(o, lang) {
     en  := o["weatherDesc"][1]["value"]
     key := "lang_" lang
     txt := o.Has(key) ? o[key][1]["value"] : en
-    if lang != "en" && txt = en {                      ; not translated by wttr.in
+    ; ru / uk text must contain Cyrillic letters, otherwise wttr.in has left it in English
+    if lang != "en" && !RegExMatch(txt, "[А-Яа-яЁёІіЇїЄєҐґ]") {
         tbl := WxDescTable(lang)
         if tbl.Has(o["weatherCode"])
             return tbl[o["weatherCode"]]
+        byText := WxDescByText(lang, en)
+        if (byText != "")
+            return byText
     }
     return txt
 }
@@ -373,8 +389,8 @@ WxTemp(n) => Format("{:+d}°", Integer(n))
 ; GetPos / Move work in real pixels, control options are DPI-scaled: convert real -> option units
 WxUnscale(n) => Round(n * 96 / A_ScreenDPI)
 
-WxAddIcon(g, opts, code, size) {
-    ic := WxIcon(code)
+WxAddIcon(g, opts, code, size, desc := "") {
+    ic := WxIcon(code, desc)
     WxFont(g, "s" size " c" ic[2], "Segoe UI Symbol")
     return g.AddText(opts " Center", ic[1])
 }
@@ -451,47 +467,28 @@ WxLoad(force := false) {
     }
 }
 
-; ---------- day switcher: clickable labels, underline bars and one control group per day ----------
-class WxDayTabs {
-    __New(accent, dim) {
-        this.labels := []
-        this.bars := []
-        this.groups := []
-        this.accent := accent
-        this.dim := dim
-    }
-
-    Select(i, *) {
-        for k, grp in this.groups
-            for c in grp
-                c.Visible := (k = i)
-        for k, b in this.bars
-            b.Visible := (k = i)
-        for k, l in this.labels {
-            l.SetFont(k = i ? "norm s10 w600 c" this.accent : "norm s10 w400 c" this.dim, "Segoe UI")
-            l.Redraw()
-        }
-        WxState.sel := i
-    }
-}
-
-; ---------- one day: min/max line + 4 columns (morning / day / evening / night) ----------
-; returns the array of created controls so the switcher can show/hide them
-WxAddDay(g, p, x0, y0, d, t, lang, loc) {
+; ---------- one day: header (date, min / max) + 4 columns (morning / day / evening / night) ----------
+; x0 / y0 = top-left corner of the day, colW = width of one column
+WxAddDay(g, p, x0, y0, d, t, lang, loc, colW) {
     ; which hourly slots represent which part of the day (wttr.in "time" values) - tweak here
     static slots := [["morning", "900"], ["day", "1200"], ["evening", "1800"], ["night", "2100"]]
-    colW := 104
-    x0 += (430 - colW * 4) // 2                        ; center the four columns
-    ctrls := []
-    astro := WxAstro(d)
+    astro   := WxAstro(d)
+    dayW    := colW * 4
+    isToday := (d["date"] = loc.date)
+    date    := StrReplace(d["date"], "-")
+    wd      := StrSplit(t["wd"], "|")
+    ; weekday name comes from our own table, so it follows the language setting
+    name    := wd[Integer(FormatTime(date, "WDay"))] " " FormatTime(date, "dd.MM")
 
+    ; header: weekday and date on the left (accent color for today), min / max on the right
+    WxFont(g, "s10 w600 c" (isToday ? p.accent : p.text))
+    g.AddText("x" (x0 + 6) " y" y0 " w" (dayW // 2) " h20 +0x200", name)
     WxFont(g, "s9 w600 c" p.dim)
-    ; no width: the control is only as wide as its text, so the tooltip shows only over the text
-    rangeCtl := g.AddText("x" x0 " y" y0 " h18 0x100", WxTemp(d["mintempC"]) " … " WxTemp(d["maxtempC"]))
+    rangeCtl := g.AddText("x" (x0 + dayW // 2) " y" y0 " w" (dayW // 2 - 6) " h20 +0x200 Right 0x100"
+        , WxTemp(d["mintempC"]) " … " WxTemp(d["maxtempC"]))
     WxTip.Add(rangeCtl, WxRangeTip(d, t))
-    ctrls.Push(rangeCtl)
 
-    y := y0 + 24
+    y := y0 + 26
     for k, s in slots {
         x := x0 + (k - 1) * colW
         h := WxFindSlot(d["hourly"], s[2])
@@ -508,48 +505,35 @@ WxAddDay(g, p, x0, y0, d, t, lang, loc) {
         past := (StrCompare(d["date"], loc.date) < 0) || (d["date"] = loc.date && Integer(s[2]) + 300 <= loc.hm)
         labelColor := past ? p.dim : p.text
 
-        yIcon := y + 18, yDesc := y + 58, yTemp := y + 92
-        yFeels := y + 118, yWind := y + 138, yRain := y + 158
-
-        ; part of the day, icon, description right under the icon (2 lines reserved), temperature
+        ; every control below has a tooltip (0x100 = SS_NOTIFY, needed to get mouse messages)
+        ; part of the day: the time of the data
         WxFont(g, "s9 w600 c" labelColor)
         slotCtl := g.AddText("x" x " y" y " w" colW " h18 Center 0x100", t[s[1]])
         WxTip.Add(slotCtl, t["tipSlot"] " " WxHm(s[2]))
-        ctrls.Push(slotCtl)
 
-        ; the icon has a tooltip with extra data (0x100 = SS_NOTIFY, needed to get mouse messages)
-        icon := WxAddIcon(g, "x" x " y" yIcon " w" colW " h40 0x200 0x100", h["weatherCode"], 22)
-        WxTip.Add(icon, WxExtraTip(h, t, astro))
-        ctrls.Push(icon)
+        ; icon: description and extra data
+        icon := WxAddIcon(g, "x" x " y" (y + 20) " w" colW " h32 0x200 0x100", h["weatherCode"], 20, h["weatherDesc"][1]["value"])
+        WxTip.Add(icon, WxDesc(h, lang) "`n" WxExtraTip(h, t, astro))
 
-        WxFont(g, "s9 w400 c" p.dim)
-        ctrls.Push(g.AddText("x" x " y" yDesc " w" colW " h32 Center", WxDesc(h, lang)))
+        ; temperature: feels like
+        WxFont(g, "s12 w600 c" p.text)
+        tempCtl := g.AddText("x" x " y" (y + 54) " w" colW " h22 Center 0x100", WxTemp(h["tempC"]))
+        WxTip.Add(tempCtl, t["tipFeels"] " " WxTemp(h["FeelsLikeC"]))
 
-        WxFont(g, "s13 w600 c" p.text)
-        ctrls.Push(g.AddText("x" x " y" yTemp " w" colW " h26 Center", WxTemp(h["tempC"])))
-
-        ; feels like, wind, precipitation (regular weight), each with a tooltip on hover
-        WxFont(g, "s9 w400 c" p.dim)
-        feels := g.AddText("x" x " y" yFeels " w" colW " h18 Center 0x100", "(" WxTemp(h["FeelsLikeC"]) ")")
-        WxTip.Add(feels, t["tipFeels"] " " WxTemp(h["FeelsLikeC"]))
-        ctrls.Push(feels)
-
+        ; wind: speed-gust, m/s
         WxFont(g, "s9 w400 c" windFg)
-        wind := g.AddText("x" x " y" yWind " w" colW " h18 Center 0x100"
-            , WxWindArrow(h["winddirDegree"]) " " windRange " " t["ms"])
+        wind := g.AddText("x" x " y" (y + 80) " w" colW " h18 Center 0x100"
+            , WxWindArrow(h["winddirDegree"]) " " windRange)
         windTip := t["tipWind"] " " speed " " t["ms"]
         if (gust > speed)
             windTip .= ", " t["tipGust"] " " gust " " t["ms"]
         WxTip.Add(wind, windTip)
-        ctrls.Push(wind)
 
-        WxFont(g, "s9 w400 c" p.text)
-        rain := g.AddText("x" x " y" yRain " w" colW " h18 Center 0x100"
-            , "☂ " chance "% · " h["precipMM"] " " t["mm"])
+        ; precipitation: mm, with the chance in the tooltip
+        WxFont(g, "s9 w400 c" p.dim)
+        rain := g.AddText("x" x " y" (y + 98) " w" colW " h18 Center 0x100", h["precipMM"])
         WxTip.Add(rain, t["tipChance"] ": " chance "%`n" t["tipAmount"] ": " h["precipMM"] " " t["mm"])
-        ctrls.Push(rain)
     }
-    return ctrls
 }
 
 ; wttr.in slot time ("0", "300", "900", "1200"...) -> "00:00", "03:00", "09:00", "12:00"...
@@ -642,24 +626,28 @@ WxBuild(data, pos := "") {
     cc   := j["current_condition"][1]
     p    := WxPalette()
     loc  := WxLocalNow(data)                            ; date and time at the location
+    mx   := 18                                          ; left / right margin
+    colW := 52                                          ; width of one column: 4 per day, 3 days
+    dayW := colW * 4
+    W    := dayW * 3                                    ; width of the content
 
     ; +Owner = owned by the script's hidden main window: no taskbar button, no Alt+Tab entry
     ; title: location + the moment the data was downloaded
     g := Gui("+AlwaysOnTop -MinimizeBox +Owner" A_ScriptHwnd
         , data.title " (" FormatTime(data.stamp, "dd.MM.yyyy HH:mm") ")")
     g.BackColor := p.bg
-    g.MarginX := 18, g.MarginY := 14
+    g.MarginX := mx, g.MarginY := 14
     WxDarkTitleBar(g.Hwnd, p.dark)
     g.OnEvent("Close", (*) => WxClose())
     g.OnEvent("Escape", (*) => WxClose())
 
     ; --- current conditions ---
-    nowIcon := WxAddIcon(g, "xm y14 w70 h64 0x200 0x100", cc["weatherCode"], 36)
+    nowIcon := WxAddIcon(g, "xm y14 w70 h64 0x200 0x100", cc["weatherCode"], 36, cc["weatherDesc"][1]["value"])
     WxTip.Add(nowIcon, WxExtraTip(cc, t, WxAstro(j["weather"][1])))
     WxFont(g, "s24 c" p.text)
     g.AddText("x96 y10 w220", WxTemp(cc["temp_C"]))
     WxFont(g, "s10 c" p.dim)
-    g.AddText("x96 y+0 w340", WxDesc(cc, lang) ", " t["feels"] " " WxTemp(cc["FeelsLikeC"]))
+    g.AddText("x96 y+0 w" (W - 190), WxDesc(cc, lang) ", " t["feels"] " " WxTemp(cc["FeelsLikeC"]))
 
     ; humidity / wind / precipitation in one row; separate controls, so that the wind
     ; can have its own text color
@@ -672,112 +660,102 @@ WxBuild(data, pos := "") {
     g.AddText("x+24 yp", windTxt)
     WxFont(g, "s10 c" p.text)
     g.AddText("x+24 yp", t["rain"] " " cc["precipMM"] " " t["mm"])
-    g.AddText("xm y+12 w430 h1 Background" p.line)     ; separator line
+    sep := g.AddText("xm y+12 w" W " h1 Background" p.line)   ; separator line
+    sep.GetPos(, &sy)                                   ; real pixels -> option units
+    yDays := WxUnscale(sy) + 10
 
-    ; --- day switcher labels (today is selected by default) ---
+    ; --- three days side by side, thin vertical lines between them ---
     days := j["weather"]
-    wd := StrSplit(t["wd"], "|")
-    tabs := WxDayTabs(p.accent, p.dim)
-    WxFont(g, "s10 w400 c" p.dim)
-    for i, d in days {
-        ; weekday name comes from our own table, so it follows the language setting
-        date := StrReplace(d["date"], "-")
-        name := wd[Integer(FormatTime(date, "WDay"))] " " FormatTime(date, "dd.MM")
-        opts := (i = 1 ? "xm y+8" : "x+0 yp") " w100 h28 0x200 0x100 Center"
-        lbl := g.AddText(opts, name)
-        lbl.OnEvent("Click", tabs.Select.Bind(tabs, i))
-        WxHandCursor.Add(lbl)
-        tabs.labels.Push(lbl)
-    }
-    tabs.labels[1].GetPos(&hx, &hy, &hw, &hh)
-    ux := WxUnscale(hx), uy := WxUnscale(hy), uw := WxUnscale(hw), uh := WxUnscale(hh)
-    yLine := uy + uh
-    yBar  := yLine - 2
-    g.AddText("xm y" yLine " w430 h1 Background" p.line)   ; thin line under the labels
-    loop days.Length {                                      ; one underline bar per label, only the selected one is visible
-        bx := ux + (A_Index - 1) * uw
-        tabs.bars.Push(g.AddText("x" bx " y" yBar " w" uw " h3 Background" p.accent, ""))
-    }
-
-    ; --- one control group per day, all placed at the same spot ---
-    yContent := yLine + 12
-    for d in days
-        tabs.groups.Push(WxAddDay(g, p, g.MarginX, yContent, d, t, lang, loc))
+    for i, d in days
+        WxAddDay(g, p, mx + (i - 1) * dayW, yDays, d, t, lang, loc, colW)
+    loop days.Length - 1
+        g.AddText("x" (mx + A_Index * dayW) " y" (yDays + 2) " w1 h140 Background" p.line)
 
     ; --- coordinates link in the top-right corner ---
-    xLink := g.MarginX + 430 - 130
     WxFont(g, "s9 underline c" p.link)
-    lnk := g.AddText("x" xLink " y10 w130 h18 Right 0x100", data.coords)
+    lnk := g.AddText("x" (mx + W - 130) " y10 w130 h18 Right 0x100", data.coords)
     url := "https://www.google.com/search?q=" StrReplace(data.coords, ",", "%2C")
     lnk.OnEvent("Click", (*) => Run(url))
     WxHandCursor.Add(lnk)
     WxTip.Add(lnk, t["tipCoords"])
 
-    tabs.Select(Min(WxState.sel, days.Length))
-
-    ; --- place the window in the bottom-right corner of the work area of the monitor under the cursor ---
+    ; --- centered in the work area of the monitor under the cursor (or where it was at the last close) ---
     g.Show("Hide")                                      ; size the window without showing it
     g.GetPos(, , &gw, &gh)
-    MouseGetPos(&mx, &my)
-    wa := WxWorkArea(mx, my)
-    m  := Round(A_ScreenDPI / 2.54 * WeatherEdgeCm)    ; cm -> pixels
-    x  := Max(wa.L, wa.R - gw - m)
-    y  := Max(wa.T, wa.B - gh - m)
+    MouseGetPos(&cx, &cy)
+    wa := WxWorkArea(cx, cy)
+    x  := wa.L + (wa.R - wa.L - gw) // 2
+    y  := wa.T + (wa.B - wa.T - gh) // 2
     if !IsObject(pos)
-        pos := WxState.pos                              ; where the window was at the last close
+        pos := WxState.pos
     if IsObject(pos) && WxOnScreen(pos.x, pos.y)        ; ...if that place is still on a screen
         x := pos.x, y := pos.y
     g.Show("x" x " y" y)
 
     WxState.gui := g
-    WxState.shownTick := A_TickCount
+    WxState.wasActive := false
     if WeatherAutoClose {
         WxState.timer := WxCheckFocus
         SetTimer(WxState.timer, 150)
     }
 }
 
-; closes the window when it has lost focus
+; closes the window when it has lost the focus; only after it had the focus once, so a window
+; that never got it (e.g. because of the foreground lock) does not vanish at once
 WxCheckFocus() {
     g := WxState.gui
     if !IsObject(g)
         return
-    if (A_TickCount - WxState.shownTick < 800)          ; give the new window time to get focus
+    if WinActive("ahk_id " g.Hwnd) {
+        WxState.wasActive := true
         return
-    if !WinActive("ahk_id " g.Hwnd)
-        WxClose(true)
+    }
+    if WxState.wasActive
+        WxClose()
 }
 
-WxClose(byFocusLoss := false) {
+; destroys the window and remembers its position until the script restarts
+WxDestroy() {
     if WxState.timer {
         SetTimer(WxState.timer, 0)
         WxState.timer := ""
     }
     if IsObject(WxState.gui) {
         WxState.gui.GetPos(&px, &py)
-        WxState.pos := {x: px, y: py}                   ; remember the position until the script restarts
+        WxState.pos := {x: px, y: py}
         WxState.gui.Destroy()
         WxState.gui := ""
         WxHandCursor.hwnds.Clear()
         WxTip.Reset()
-        if byFocusLoss
-            WxState.closedTick := A_TickCount
     }
 }
 
-; shows the window, or hides it when it is already open
-WxToggle() {
+; closes the window; when run directly (not included) there is nothing else to keep alive, so the script exits
+WxClose(*) {
+    WxDestroy()
+    if WxStandalone()
+        ExitApp
+}
+
+; true when this file is the script itself, false when it is #Included
+WxStandalone() => (A_LineFile = A_ScriptFullPath)
+
+; opens the window, or brings it to the front if it is already open.
+; Used as a menu callback, hence the (*) parameter
+WxShow(*) {
     if IsObject(WxState.gui) {
-        WxClose()
+        WinActivate("ahk_id " WxState.gui.Hwnd)
         return
     }
-    ; the focus watcher has just closed the window because the tray was clicked - stay closed
-    if (A_TickCount - WxState.closedTick < 500)
-        return
-    try
+    try {
         WxBuild(WxLoad())
-    catch as e
+    } catch as e {
+        if WxStandalone() {
+            MsgBox("Error: " e.Message, "Weather", "Iconx")
+            ExitApp
+        }
         TrayTip("Error: " e.Message, "Weather")
+    }
 }
 
 ; refresh key in the open window: download fresh data and rebuild the window in place
@@ -795,25 +773,22 @@ WxRefresh() {
         TrayTip("Error: " e.Message, "Weather")
         return
     }
-    WxClose()
+    WxDestroy()
     WxBuild(data, {x: px, y: py})
 }
 
-; ---------- tray icon: middle click ----------
-WxTrayMessage(wParam, lParam, msg, hwnd) {
-    if (lParam = 0x208)                                 ; WM_MBUTTONUP on the tray icon
-        SetTimer(WxToggle, -1)                          ; do the work outside the message handler
-}
-
 ; ---------- startup (at the end so everything above is already defined) ----------
-OnMessage(0x404, WxTrayMessage)                         ; AHK_NOTIFYICON
-
 ; the refresh key works only while the weather window is the active window
 HotIf((*) => IsObject(WxState.gui) && WinActive("ahk_id " WxState.gui.Hwnd))
 Hotkey(WeatherRefreshKey, (*) => WxRefresh())
 HotIf()
 
-if (A_LineFile = A_ScriptFullPath) {                    ; run directly, not included
-    Persistent()
-    SetTimer(WxToggle, -1)
+; Run directly -> just open the window. #Included -> add the tray menu item (on top)
+if WxStandalone() {
+    WxShow()
+} else {
+    try {
+        A_TrayMenu.Insert("1&", "Weather", WxShow)
+        A_TrayMenu.SetIcon("Weather", "imageres.dll", 232)
+    }
 }
