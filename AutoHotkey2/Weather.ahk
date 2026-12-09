@@ -795,6 +795,7 @@ if WxStandalone() {
 } else {
     try {
         A_TrayMenu.Insert("1&", "Weather", WxShow)
-        A_TrayMenu.SetIcon("Weather", "imageres.dll", 232)
+        ; the same picture has a different index in imageres.dll: Windows 11 = 233, Windows 10 = 232
+        A_TrayMenu.SetIcon("Weather", "imageres.dll", VerCompare(A_OSVersion, "10.0.22000") >= 0 ? 233 : 232)
     }
 }
