@@ -14,71 +14,62 @@ setlocal
 chcp 65001 >nul
 
 :: [SETTINGS]
-set "name=TrID CLI"
 set "app=trid.exe"
 set "dir=%~dp0"
+set "url=https://mark0.net/download/trid_win64.zip"
 cd /d "%dir%"
 
-:: no args - download or update, else - proceed
-if exist "%app%" if "%~1" NEQ "" (goto skip_download)
+:: app exists and args given - proceed, else - download or update
+if exist "%app%" if not "%~1"=="" goto run
 
-:: get local file date
-if exist "%app%" (
-    echo. & echo  Getting local file date...
-    for /f "tokens=*" %%d in ('powershell -C "(Get-Item '%app%').LastWriteTime.ToString('dd.MM.yyyy')"') do set "file_date=%%d"
-    cls
-)
+:: local file date
+for %%F in ("%app%") do if exist "%%~F" set "file_date=%%~tF"
 
-if not defined file_date (echo. & echo  Download %name% to "%dir%" ? & echo. & pause
-) else (echo. & echo  Current file date: %file_date% & echo  Checking for updates...)
+:: server file date
+if defined file_date for /f "tokens=3-5" %%a in ('curl -sI "%url%" ^| findstr /i "Last-Modified"') do set "server_date=%%a %%b %%c"
 
-:: getting server file date
-for /f "tokens=3-5" %%a in ('curl -sI "https://mark0.net/download/trid_win64.zip" ^| findstr /i "Last-Modified"') do (set "server_date=%%a %%b %%c")
-
-:: update logic
 if defined file_date (
-    echo   Server file date: %server_date%
-    echo. & echo  Update? & echo.
-    pause
+    echo. & echo  Local file date:  %file_date% & echo  Server file date: %server_date% & echo. & echo  Update? & echo.
+) else (
+    echo. & echo  Download TrID CLI to "%dir%" ? & echo.
 )
+pause
 
 :: download and unpack
-curl.exe -fRLO# "https://mark0.net/download/trid_win64.zip" --output-dir "%temp%"
-if errorlevel 1 (color C & echo. & echo  Error: download failed. & echo. & pause & exit /b)
+curl.exe -fRLO# "%url%" --output-dir "%temp%" || (color C & echo. & echo  Error: download failed. & echo. & pause & exit /b)
 tar -xf "%temp%\trid_win64.zip" -C "%temp%"
 "%temp%\TrID_setup.exe" /VERYSILENT /DIR="%dir%"
-"trid.exe" -u
+"%app%" -u
 echo. & echo. & echo  DONE. & echo. & pause
+if "%~1"=="" exit /b
 
-:skip_download
-cls
-TITLE %dir%%app%
-:: /s arg
-if /i "%~1"=="/s" (if "%~2"=="" goto shortcut)
+:run
+if /i "%~1"=="/s" goto shortcut
+title %dir%%app%
 
-set count=0
-for %%A in (%*) do set /a count+=1
-if %count% equ 0 (echo. & echo  No objects selected & echo. & pause & exit)
+:: build file list: files as is, folders - top-level files only
+:: (plain FOR over "folder\*" returns files only, no subfolders)
+set "list=%TEMP%\tridlist_%RANDOM%.txt"
+set "csv=%TEMP%\trid_%RANDOM%.csv"
+(for %%i in (%*) do (
+    if exist "%%~fi\" (
+        for %%x in ("%%~fi\*") do echo %%~fx
+    ) else echo %%~fi
+)) > "%list%"
 
-pushd "%~dp1"
-(
-    for %%i in (%*) do (
-        if exist "%%~fi\" (
-            rem directory - include only files from the top level
-            for %%x in ("%%~fi\*") do @if not exist "%%~fx\" echo %%~fx
-        ) else (
-            rem file
-            @echo %%~fi
-        )
-    )
-) > "%TEMP%\tridlist.txt"
-:: add -o "trid.csv" to generate the results in CSV format
-"%dir%%app%" -d "%dir%triddefs.trd" -f "%TEMP%\tridlist.txt"
-del "%TEMP%\tridlist.txt"
-echo. & echo. & echo  DONE. & echo. & pause & exit
+:: count lines in the list and show a progress message
+for /f %%n in ('find /c /v "" ^< "%list%"') do set "count=%%n"
+echo. & echo  Loading... scanning %count% file(s), please wait.
+
+"%app%" -d "triddefs.trd" -f "%list%" --out "%csv%" >nul
+del "%list%"
+if not exist "%csv%" (color C & echo. & echo  Error: CSV was not created. & echo. & pause & exit /b)
+
+:: CSV is read into memory and deleted at once, then the grid lives on its own
+start "" powershell -NoP -W Hidden -C "$r = Import-Csv $env:csv; Remove-Item $env:csv; $r | Out-GridView -Title 'TrID results' -Wait"
+exit
 
 :shortcut
-powershell -NoP -C ^
-"$s = (New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('SendTo') + '\File Identifier.lnk'); ^
-$s.TargetPath = '%~f0'; $s.IconLocation = '%dir%%app%'; $s.Save()"
+powershell -NoP -C "$s = (New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('SendTo') + '\File Identifier.lnk'); $s.TargetPath = '%~f0'; $s.IconLocation = '%dir%%app%'; $s.Save()"
 echo. & echo  Shortcut 'File Identifier.lnk' created. & echo. & timeout 2
+exit /b
