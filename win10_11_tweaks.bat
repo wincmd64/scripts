@@ -209,7 +209,7 @@ pause
 @echo on
 
 :: Periodic registry backup to C:\Windows\System32\config\RegBack\
-reg add "HKLM\System\CurrentControlSet\Control\Session Manager\Configuration Manager" /v EnablePeriodicBackup /t REG_DWORD /d 1
+reg add "HKLM\System\CurrentControlSet\Control\Session Manager\Configuration Manager" /v EnablePeriodicBackup /t REG_DWORD /d 1 /f
 :: Remove the 24h limit between System Restore points (default 1440 min, 0 = no limit)
 reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore" /v SystemRestorePointCreationFrequency /t REG_DWORD /d 0 /f
 :: Create daily System Restore point at 20:00 (runs as current user, elevated, only while logged on)
