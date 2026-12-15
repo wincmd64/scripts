@@ -1,5 +1,5 @@
-:: Windows quick setup v26.10
-::   tested on: Win 11 25H2, Win 10 LTSC 2021
+:: Windows quick setup v26.12
+::   tested on: Win 11 26H2, Win 10 LTSC 2021
 :: by github.com/wincmd64
 
 @echo off
@@ -111,6 +111,9 @@ reg add "HKCU\Control Panel\Desktop\WindowMetrics" /v MinAnimate /d 0 /f
 :: Проводник. Иконка "Этот компьютер" на рабочем столе
 :: reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel" /v {20D04FE0-3AEA-1069-A2D8-08002B30309D} /t REG_DWORD /d 0 /f
 
+:: Проводник. Скрыть иконку "Корзина" на рабочем столе
+:: reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel" /v {645FF040-5081-101B-9F08-00AA002F954E} /t REG_DWORD /d 1 /f
+
 :: Проводник. Скрыть "Дополнительные сведения об этом изображении" на рабочем столе
 reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel" /v {2cc5ca98-6485-489a-920e-b3e88a6ccce3} /t REG_DWORD /d 1 /f
 
@@ -201,9 +204,16 @@ echo ===========================================================================
 echo. 
 echo  The settings below have a more advanced format!
 echo  Please view and edit this file for your needs. & echo.
-echo  Do you want to continue? & echo.
+echo  DO YOU WANT TO CONTINUE? & echo.
 pause
 @echo on
+
+:: Periodic registry backup to C:\Windows\System32\config\RegBack\
+reg add "HKLM\System\CurrentControlSet\Control\Session Manager\Configuration Manager" /v EnablePeriodicBackup /t REG_DWORD /d 1
+:: Remove the 24h limit between System Restore points (default 1440 min, 0 = no limit)
+reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore" /v SystemRestorePointCreationFrequency /t REG_DWORD /d 0 /f
+:: Create daily System Restore point at 20:00 (runs as current user, elevated, only while logged on)
+schtasks /create /tn "Nightly_RestorePoint" /tr "powershell.exe -NoP -W Hidden -C Checkpoint-Computer -Description Nightly" /sc daily /st 20:00 /rl highest /f
 
 :: UserAccountControlSettings.exe - третье положение
 reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v PromptOnSecureDesktop /t REG_DWORD /d 0 /f
@@ -229,7 +239,7 @@ reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize" /v S
 :: Ускоряет открытие под-меню (по-умолчанию 400)
 reg add "HKCU\Control Panel\Desktop" /v MenuShowDelay /d 200 /f
 
-:: Отключить автозапуск Edge | https://admx.help/?Category=EdgeChromium&Policy=Microsoft.Policies.Edge::StartupBoostEnabled
+:: Отключить автозапуск Edge | https://gpsearch.azurewebsites.net/?PolicyID=15406
 reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge" /v StartupBoostEnabled /t REG_DWORD /d 0 /f
 
 :: Телеметрия -- https://admx.help/?Category=Windows_11_2022&Policy=Microsoft.Policies.DataCollection::AllowTelemetry
