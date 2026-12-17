@@ -1,4 +1,4 @@
-:: Wrapper for SigCheck x64 CLI — check a files status on VirusTotal
+:: Wrapper for SigCheck x64 CLI - check a files status on VirusTotal
 :: by github.com/wincmd64
 
 :: [USAGE]
@@ -10,9 +10,9 @@
 
 @echo off
 setlocal
+chcp 65001 >nul
 
 :: [SETTINGS]
-set "name=SigCheck CLI"
 set "app=sigcheck64.exe"
 set "dir=%~dp0"
 cd /d "%dir%"
@@ -27,48 +27,55 @@ if not exist "%app%" (
     if errorlevel 1 (echo. & echo  Download failed. Retrying in 5 seconds... & echo. & timeout 5 & goto download)
 )
 
-:skip_download
 cls
-TITLE %dir%%app%
+title %dir%%app%
+set "exe=%dir%%app%"
+set "list=%TEMP%\sigcheck_%RANDOM%.txt"
+set "out=%TEMP%\sigcheck_%RANDOM%"
 
-set count=0
-for %%A in (%*) do set /a count+=1
-:: active processes VT check
-if %count% equ 0 (
+:: no args - check all running processes
+if "%~1"=="" (
     echo. & echo  No objects selected. Scan all running processes with VirusTotal instead ? & echo. & pause
-    powershell -NoP -C "Get-Process | Where-Object {$_.Path} | Select-Object -ExpandProperty Path -Unique" > "%TEMP%\paths.txt"
-    (
-        for /f "usebackq delims=" %%A in ("%TEMP%\paths.txt") do (
-            echo   %%~A >con
-            @"%app%" -nobanner -accepteula -vt -v "%%~A"
-        )
-    ) > "%TEMP%\vt_process_check.txt" 2>&1
-    del "%TEMP%\paths.txt"
-    echo. & echo  DONE. See "%TEMP%\vt_process_check.txt"
-    timeout /t 2 >nul
-    explorer /select,"%TEMP%\vt_process_check.txt"
-    timeout 3 & exit
+    powershell -NoP -C "Get-Process | Where-Object {$_.Path} | Select-Object -ExpandProperty Path -Unique" > "%list%"
+    set "flag=-v"
+    goto scan
 )
-if %count% equ 1 (echo. & echo  Processing: %* & echo.) else (echo. & echo  Processing %count% objects. & echo.)
 
+:: build list: one path per line (folders are passed to sigcheck as is)
+(for %%i in (%*) do echo %%~fi) > "%list%"
+echo. & echo  Processing selected object(s). & echo.
+
+:: reports are opened from the grid (select rows + OK), so -vr / -vrs are not needed
 echo   [1]  -v    query VirusTotal.com based on file hash
-echo   [2]  -vr   open report for files with non-zero detection
-echo   [3]  -vs   upload files not previously scanned
-echo   [4]  -vrs  upload and open reports if detections found
-echo. 
-CHOICE /C 1234 /M "Your choice?:" >nul 2>&1
-if errorlevel 4 set "flag=-vrs" & goto next
-if errorlevel 3 set "flag=-vs" & goto next
-if errorlevel 2 set "flag=-vr" & goto next
-if errorlevel 1 set  "flag=-v"
-:next
+echo   [2]  -vs   also upload files not previously scanned
+echo.
+CHOICE /C 12 /M "Your choice?:" >nul 2>&1
+:: pick the Nth word by the CHOICE result
+for /f "tokens=%errorlevel%" %%f in ("-v -vs") do set "flag=%%f"
 
-TITLE %app% -nobanner -accepteula -vt %flag%
-for %%k in (%*) do "%app%" -nobanner -accepteula -vt %flag% "%%~k"
-echo. & echo. & echo  DONE. & echo. & pause & exit
+:scan
+cls
+title %app% -nobanner -accepteula -c -vt %flag%
+for /f %%n in ('find /c /v "" ^< "%list%"') do set "count=%%n"
+md "%out%"
+set n=0
+echo.
+:: one CSV per path; cmd redirection keeps sigcheck's UTF-16 output untouched
+for /f "usebackq delims=" %%p in ("%list%") do call :one "%%p"
+del "%list%"
+
+:: merge all CSVs, remove the temp folder, put 'VT detection' first and sort by it (most detections on top)
+:: in the grid: select rows and press OK to open their VT links in the browser
+start "" powershell -NoP -W Hidden -C "$r = Get-ChildItem -LiteralPath $env:out -Filter *.csv | Sort-Object {[int]$_.BaseName} | ForEach-Object { Import-Csv -LiteralPath $_.FullName -Encoding Unicode }; Remove-Item -LiteralPath $env:out -Recurse; $c = 'VT detection'; if ($r) { $cols = @($c) + ($r[0].PSObject.Properties.Name -ne $c); $r = $r | Sort-Object { ($_.$c -split '\|')[0] -as [int] } -Descending | Select-Object $cols }; $r | Out-GridView -Title 'SigCheck - VirusTotal (select rows + OK = open VT links)' -PassThru | Where-Object { $_.'VT link' -like 'http*' } | ForEach-Object { Start-Process $_.'VT link' }"
+exit
+
+:one
+set /a n+=1
+echo  [%n%/%count%] %~1
+"%exe%" -nobanner -accepteula -c -vt %flag% "%~1" > "%out%\%n%.csv" 2>nul
+exit /b
 
 :shortcut
-powershell -NoP -C ^
-"$s = (New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('SendTo') + '\VirusTotal.lnk'); ^
-$s.TargetPath = '%~f0'; $s.IconLocation = 'imageres.dll,101'; $s.Save()"
+powershell -NoP -C "$s = (New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('SendTo') + '\VirusTotal.lnk'); $s.TargetPath = '%~f0'; $s.IconLocation = 'imageres.dll,101'; $s.Save()"
 echo. & echo  Shortcut 'VirusTotal.lnk' created. & echo. & timeout 2
+exit /b
