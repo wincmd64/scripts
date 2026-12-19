@@ -14,7 +14,7 @@ if not exist "%app%" goto download
 
 :register
 for /f "tokens=* delims=" %%a in ('where AutoHotkey64.exe 2^>nul') do set "base=%%a"
-if not defined base if exist "%ProgramFiles%\AutoHotkey\v2\AutoHotkey64.exe" set "base=%ProgramFiles%\AutoHotkey\v2\AutoHotkey64.exe"
+for %%k in (HKLM HKCU) do if not defined base for /f "tokens=2,*" %%a in ('reg query "%%k\Software\AutoHotkey" /v InstallDir 2^>nul') do if exist "%%b\v2\AutoHotkey64.exe" set "base=%%b\v2\AutoHotkey64.exe"
 if defined base (set "baseArg=/base \"%base%\"") else (echo. & echo  AutoHotkey64.exe not found, Ahk2Exe will pick the base itself. & echo. & pause)
 
 reg add "HKCU\Software\Classes\SystemFileAssociations\.ahk\shell\wincmd64_AHK" /v "MUIVerb" /d "Compile" /f
