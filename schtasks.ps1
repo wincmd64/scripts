@@ -68,12 +68,9 @@ if ($fileExtension -eq '.ps1') {
     }
 }
 
-$trigger = New-ScheduledTaskTrigger -AtLogOn
-$principal = New-ScheduledTaskPrincipal -UserId "$env:USERNAME" -LogonType Interactive -RunLevel Highest
-
-# Register new task
+# Register new task (logon trigger, highest privileges, allowed on battery power, no execution time limit)
 try {
-    Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Description "Auto-start without UAC prompt" -Force
+    Register-ScheduledTask -TaskName $taskName -Action $action -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Principal (New-ScheduledTaskPrincipal -UserId "$env:USERNAME" -LogonType Interactive -RunLevel Highest) -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0)) -Description "Auto-start without UAC prompt" -Force
     Write-Host "`nDONE." -ForegroundColor Green
 }
 catch {
