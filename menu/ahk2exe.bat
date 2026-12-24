@@ -15,7 +15,8 @@ if not exist "%app%" goto download
 :register
 for /f "tokens=* delims=" %%a in ('where AutoHotkey64.exe 2^>nul') do set "base=%%a"
 for %%k in (HKLM HKCU) do if not defined base for /f "tokens=2,*" %%a in ('reg query "%%k\Software\AutoHotkey" /v InstallDir 2^>nul') do if exist "%%b\v2\AutoHotkey64.exe" set "base=%%b\v2\AutoHotkey64.exe"
-if defined base (set "baseArg=/base \"%base%\"") else (echo. & echo  AutoHotkey64.exe not found, Ahk2Exe will pick the base itself. & echo. & pause)
+if not defined base goto nobase
+set "baseArg=/base \"%base%\""
 
 reg add "HKCU\Software\Classes\SystemFileAssociations\.ahk\shell\wincmd64_AHK" /v "MUIVerb" /d "Compile" /f
 reg add "HKCU\Software\Classes\SystemFileAssociations\.ahk\shell\wincmd64_AHK" /v "Icon" /d "%app%" /f
@@ -23,6 +24,15 @@ reg add "HKCU\Software\Classes\SystemFileAssociations\.ahk\shell\wincmd64_AHK" /
 :: Explorer expands %1 only; !f! / !TEMP! are expanded by cmd itself (/v:on)
 :: No .ico -> back up Ahk2Exe GUI settings, clear LastIcon, compile, restore settings
 reg add "HKCU\Software\Classes\SystemFileAssociations\.ahk\shell\wincmd64_AHK\command" /ve /d "cmd /d /v:on /c title Ahk2Exe & set \"f=%%1\" & echo  Compiling: !f! & if exist \"!f:~0,-4!.ico\" (\"%app%\" /in \"!f!\" %baseArg% /icon \"!f:~0,-4!.ico\") else (reg export HKCU\Software\AutoHotkey\Ahk2Exe \"!TEMP!\Ahk2Exe.reg\" /y >nul & reg add HKCU\Software\AutoHotkey\Ahk2Exe /v LastIcon /d \"\" /f >nul & \"%app%\" /in \"!f!\" %baseArg% & reg import \"!TEMP!\Ahk2Exe.reg\" 2>nul)" /f && (color A & timeout 2 & exit) || (echo. & pause & exit)
+
+:nobase
+echo. & echo  AutoHotkey v2 not found.
+where winget.exe >nul 2>&1 || (color C & echo  winget is not available, install AutoHotkey v2 manually. & echo. & pause & exit)
+choice /c YN /n /m " Install it for all users via winget? [Y/N] "
+if errorlevel 2 exit
+winget install AutoHotkey.AutoHotkey --scope machine
+timeout 5
+goto register
 
 :download
 echo. & echo  "Ahk2Exe.exe" not found. & echo  Try to download it to TEMP ? & echo. & pause
