@@ -1,26 +1,36 @@
-:: Windows quick setup v26.12
+:: Windows quick setup v2026
 ::   tested on: Win 11 26H2, Win 10 LTSC 2021
+::   use with OEM 866 code page
 :: by github.com/wincmd64
 
 @echo off
-(Net session >nul 2>&1)&&(cd /d "%~dp0")||(PowerShell start """%~0""" -verb RunAs & Exit /B)
+:: relaunched elevated: version is already confirmed and passed as %1
+set "win=%~1"
+if defined win goto admin
 
 :: check win ver
-for /f %%a in ('powershell.exe -NoP -NoL -NonI -EP Bp -c "(gwmi Win32_OperatingSystem).Caption -Replace '\D'"') do (
-   if "%%a"=="10" echo. & echo  RUN SCRIPT for Windows 10 ? & echo. & pause & echo. & goto 10
-   if "%%a"=="11" echo. & echo  RUN SCRIPT for Windows 11 ? & echo. & pause & echo. & goto 11
-   color C & echo The detected system is older than Windows 10. & echo. & pause & goto :eof
-)
+for /f %%a in ('powershell.exe -NoP -NoL -NonI -EP Bp -c "(gwmi Win32_OperatingSystem).Caption -Replace '\D'"') do set "win=%%a"
+if not "%win%"=="10" if not "%win%"=="11" (color C & echo The detected system is older than Windows 10. & echo. & pause & exit /b)
+echo. & echo  RUN SCRIPT for Windows %win% ? & echo. & pause & echo.
+
+:: get admin rights
+:admin
+(Net session >nul 2>&1)&&(cd /d "%~dp0")||(PowerShell start """%~f0""" -ArgumentList %win% -verb RunAs & exit /b)
+
+:: create a restore point
+echo Создание точки восстановления...
+powershell Enable-Computerrestore -drive 'C:\'
+VSSAdmin Resize ShadowStorage /For=C: /On=C: /MaxSize=5%%
+:: Remove the 24h limit between System Restore points (default 1440 min, 0 = no limit)
+reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore" /v SystemRestorePointCreationFrequency /t REG_DWORD /d 0 /f
+powershell Checkpoint-Computer -Description 'win%win% tweaks script'
+echo.
+goto %win%
 
 :10
 echo ==============================================================================
 echo    WINDOWS 10
 echo ==============================================================================
-echo.
-echo Создание точки восстановления...
-powershell Enable-Computerrestore -drive 'C:\'
-VSSAdmin Resize ShadowStorage /For=C: /On=C: /MaxSize=5%%
-powershell Checkpoint-Computer -Description 'win10 tweaks script'
 @echo on
 
 :: Панель задач. Убирает кнопку новостей
@@ -47,11 +57,6 @@ goto all
 echo ==============================================================================
 echo    WINDOWS 11
 echo ==============================================================================
-echo.
-echo Создание точки восстановления...
-powershell Enable-Computerrestore -drive 'C:\'
-VSSAdmin Resize ShadowStorage /For=C: /On=C: /MaxSize=5%%
-powershell Checkpoint-Computer -Description 'win11 tweaks script'
 @echo on
 
 :: Enable SUDO
@@ -82,6 +87,9 @@ reg add "HKLM\SOFTWARE\Policies\Microsoft\Dsh" /v "AllowNewsAndInterests" /t REG
 :: Проводник. Компактное представление
 reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v UseCompactMode /t REG_DWORD /d 1 /f
 
+:: Параметры > Bluetooth и устройства > Клавиатура. Copilot = RCtrl
+reg add "HKCU\Software\Microsoft\Windows\Shell\BrandedKey" /v BrandedKeyChoiceType /t REG_SZ /d RightControl /f
+
 :: Проводник. Отключает Галерея
 reg add "HKCU\Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}" /v "System.IsPinnedToNameSpaceTree" /t REG_DWORD /d 0 /f
 :: Проводник. Отключает Главная
@@ -90,7 +98,7 @@ reg add "HKCU\Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}" /v 
 :: Классическое контекстное меню
 :: reg add "HKCU\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32" /f /ve
 
-:: Параметры > Система > Спец.возможности > Клавиатура. OFF "Print screen"
+:: Параметры > Bluetooth и устройства > Клавиатура. OFF "Print screen"
 :: reg add "HKCU\Control Panel\Keyboard" /v PrintScreenKeyForSnippingEnabled /t REG_DWORD /d 0 /f
 
 goto all
@@ -181,6 +189,12 @@ reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced /V MMTa
 :: Параметры > Спец.возможности > Дисплей. OFF "Автоматическое скрытие полос прокрутки"
 reg add "HKCU\Control Panel\Accessibility" /v DynamicScrollbars /t REG_DWORD /d 0 /f
 
+:: Disable "Open with" prompt when a new app that can open a file type is installed -- https://www.elevenforum.com/t/enable-or-disable-open-with-when-new-app-installed-in-windows-11.5292/
+reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\Explorer" /v NoNewAppAlert /t REG_DWORD /d 1 /f
+
+:: Ускоряет открытие под-меню (по-умолчанию 400)
+reg add "HKCU\Control Panel\Desktop" /v MenuShowDelay /d 200 /f
+
 :: Disable Ads -- https://www.elevenforum.com/t/disable-ads-in-windows-11.8004
 reg add "HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v ShowSyncProviderNotifications /t REG_DWORD /d 0 /f
 reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" /v RotatingLockScreenOverlayEnabled /t REG_DWORD /d 0 /f
@@ -210,8 +224,6 @@ pause
 
 :: Periodic registry backup to C:\Windows\System32\config\RegBack\
 reg add "HKLM\System\CurrentControlSet\Control\Session Manager\Configuration Manager" /v EnablePeriodicBackup /t REG_DWORD /d 1 /f
-:: Remove the 24h limit between System Restore points (default 1440 min, 0 = no limit)
-reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore" /v SystemRestorePointCreationFrequency /t REG_DWORD /d 0 /f
 :: Create daily System Restore point at 20:00 (runs as current user, elevated, only while logged on)
 schtasks /create /tn "Nightly_RestorePoint" /tr "powershell.exe -NoP -W Hidden -C Checkpoint-Computer -Description Nightly" /sc daily /st 20:00 /rl highest /f
 
@@ -235,9 +247,6 @@ net share D$ /delete
 
 :: Убирает задержку автозапуска
 reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize" /v StartupDelayInMSec /t REG_DWORD /d 0 /f
-
-:: Ускоряет открытие под-меню (по-умолчанию 400)
-reg add "HKCU\Control Panel\Desktop" /v MenuShowDelay /d 200 /f
 
 :: Отключить автозапуск Edge | https://gpsearch.azurewebsites.net/?PolicyID=15406
 reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge" /v StartupBoostEnabled /t REG_DWORD /d 0 /f
