@@ -256,14 +256,14 @@ foreach ($item in $Selected) {
     }
 }
 
-# Exiting: Esc = exit now, any other key = pause (stay open until Esc)
+# Exiting: Esc or Enter = exit now, any other key = pause (stay open until Esc/Enter)
 Write-Host `n
 $paused = $false
 for ($s = 3; $s -gt 0 -and -not $paused; $s--) {
-    Write-Host -NoNewline "`r Press Esc to exit, any other key to pause ($s)...   " -BackgroundColor DarkGray
+    Write-Host -NoNewline "`r Press Esc/Enter to exit, any other key to pause ($s)...   " -BackgroundColor DarkGray
     for ($j = 0; $j -lt 20; $j++) {
         if ([Console]::KeyAvailable) {
-            if ([Console]::ReadKey($true).Key -eq 'Escape') { exit }
+            if ([Console]::ReadKey($true).Key -in 'Escape', 'Enter') { exit }
             $paused = $true
             break
         }
@@ -271,6 +271,6 @@ for ($s = 3; $s -gt 0 -and -not $paused; $s--) {
     }
 }
 if ($paused) {
-    Write-Host -NoNewline "`r Paused. Press Esc to exit...                          " -BackgroundColor DarkGray
-    while ([Console]::ReadKey($true).Key -ne 'Escape') { }
+    Write-Host -NoNewline "`r Paused. Press Esc/Enter to exit...                          " -BackgroundColor DarkGray
+    while ([Console]::ReadKey($true).Key -notin 'Escape', 'Enter') { }
 }
